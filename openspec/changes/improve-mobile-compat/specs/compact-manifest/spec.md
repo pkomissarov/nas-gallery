@@ -29,6 +29,17 @@ Changing the manifest format MUST NOT invalidate the indexer state cache: an inc
 - **WHEN** the new indexer runs on a library already indexed by the previous version
 - **THEN** it reports 0 new items and all items cached, and writes a v2 manifest
 
+### Requirement: Cache survives copies of the library
+The indexer SHALL treat a cached file as unchanged when its size is equal and its modification time differs from the cached one by no more than a tolerance (`--mtime-tolerance`, seconds, default 3). Copies of the same library on different filesystems or made by different tools carry slightly different modification times (whole-second truncation, 2-second FAT granularity), and switching the build between such copies MUST NOT regenerate thumbnails for unchanged files. A file whose size differs, or whose time differs by more than the tolerance, SHALL be reprocessed. `--mtime-tolerance 0` restores the exact comparison.
+
+#### Scenario: Same library from another copy
+- **WHEN** a file was indexed with mtime `12:00:05.840` and the next run sees the same size with mtime `12:00:05.000`
+- **THEN** the file is reported as cached and no thumbnails are written
+
+#### Scenario: Real edit
+- **WHEN** the next run sees the same size and an mtime 10 minutes later than the cached one
+- **THEN** the file is reprocessed
+
 ### Requirement: Frontend reads v1 and v2
 The frontend SHALL accept both the v2 format and the previous v1 format (`{"photos": [objects]}`), so the frontend and the manifest can be deployed in either order.
 

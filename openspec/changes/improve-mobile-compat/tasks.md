@@ -6,6 +6,8 @@
 
 - [x] 1.4 NFC-normalise relative paths (IDs, albums, filenames), retry NFD-listed names in NFC; verify: an NFD-named fixture file yields the same ID as its NFC twin
 - [x] 1.5 HEIC decoder chain (ImageMagick → sips), content sniffing by leading bytes, poster first-frame fallback, empty files skipped, `dist/.cache/problems.tsv`; verify: fixture with HEIC-as-.JPG, video-as-.HEIC, 0.3 s clip, 0-byte file and a truncated JPEG gives every decodable file indexed (HEIC-as-.JPG as photo, video-as-.HEIC and the 0.3 s clip as videos, the truncated JPEG partially decoded), the 0-byte file skipped and listed in problems.tsv; the failed path is exercised by the real library run
+- [x] 1.6 mtime tolerance in the cache check (`--mtime-tolerance`, default 3 s, 0 = exact); verify: unit test (tests/indexer.test.js) for sub-second and 2 s differences (cached), larger difference and size change (reprocessed), tolerance 0; the NAS file list checked against the real cache built from the USB copy: misses drop from 28,210 to 1,589 (dates differ by days to years)
+- [x] 1.7 Ignore zero capture dates (EXIF `0000:00:00`, QuickTime/Unix zero epochs), fall back to CreateDate → mtime, reprocess cached items dated before 1900; verify: unit tests in tests/indexer.test.js; on the real Nikon COOLPIX L5 file with a zeroed EXIF date the indexer picks 2008-01-18 (was 1899-11-29)
 
 ## 2. Frontend
 

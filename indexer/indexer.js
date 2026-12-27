@@ -41,6 +41,9 @@ const DEFAULTS = {
   thumbSizes: [256, 512, 1024, 2048],
   quality: 82,
   albumDepth: 1,
+  // Copies of one library differ in mtime: tools truncate to whole seconds, FAT rounds to 2 s.
+  // Not unlimited: a lossless rotation only flips the EXIF orientation and keeps the size.
+  mtimeTolerance: 3,
 };
 
 function parseArgs(argv) {
@@ -56,6 +59,7 @@ function parseArgs(argv) {
         i++; break;
       case '--quality': opts.quality = parseInt(v, 10); i++; break;
       case '--album-depth': opts.albumDepth = parseInt(v, 10); i++; break;
+      case '--mtime-tolerance': opts.mtimeTolerance = parseFloat(v); i++; break;
       case '--help':
       case '-h':
         printUsage(); process.exit(0);
@@ -68,6 +72,7 @@ function parseArgs(argv) {
     }
   }
   if (!opts.input || !opts.output) { printUsage(); process.exit(2); }
+  if (!(opts.mtimeTolerance >= 0)) { console.error('--mtime-tolerance must be a number >= 0'); process.exit(2); }
   opts.thumbSizes = [...new Set(opts.thumbSizes)].sort((a, b) => a - b);
   return opts;
 }
@@ -83,6 +88,8 @@ function printUsage() {
     '                       segment under input is an album (default, for runs',
     '                       on the full library). 0 = entire input is one album',
     '                       (use when indexing a single album).',
+    '  --mtime-tolerance S  A file with the same size and mtime within S seconds',
+    '                       of the cached one is unchanged (default 3, 0 = exact).',
   ].join('\n'));
 }
 
@@ -193,6 +200,10 @@ async function sniffFormat(absPath) {
 
 function stableId(relPath) {
   return crypto.createHash('sha256').update(relPath).digest('hex').slice(0, 16);
+}
+
+function isUnchanged(cached, stat, toleranceMs) {
+  return !!cached && cached.size === stat.size && Math.abs(cached.mtime - stat.mtime) <= toleranceMs;
 }
 
 async function readStat(absPath) {
@@ -366,18 +377,24 @@ function formatShutter(sec) {
   return `1/${Math.round(1 / sec)}`;
 }
 
+// A camera with an unset clock writes "0000:00:00 00:00:00", which exifr turns into 1899-11-30;
+// videos without a date carry the QuickTime (1904) or Unix zero epoch.
+const MIN_VALID_DATE = Date.UTC(1900, 0, 1);
+const ZERO_EPOCHS = new Set([Date.UTC(1904, 0, 1), 0]);
+
+function validDate(d) {
+  const t = d instanceof Date ? d.getTime() : NaN;
+  return Number.isFinite(t) && t >= MIN_VALID_DATE && !ZERO_EPOCHS.has(t);
+}
+
 function dateFromExif(exif, fallbackMtime) {
-  const d = exif.DateTimeOriginal || exif.CreateDate;
-  if (d instanceof Date && !isNaN(d.getTime())) return d.toISOString();
-  return new Date(fallbackMtime).toISOString();
+  const d = [exif.DateTimeOriginal, exif.CreateDate].find(validDate);
+  return (d || new Date(fallbackMtime)).toISOString();
 }
 
 function dateFromVideo(probe, fallbackMtime) {
-  if (probe.creationTime) {
-    const d = new Date(probe.creationTime);
-    if (!isNaN(d.getTime())) return d.toISOString();
-  }
-  return new Date(fallbackMtime).toISOString();
+  const d = probe.creationTime ? new Date(probe.creationTime) : null;
+  return (validDate(d) ? d : new Date(fallbackMtime)).toISOString();
 }
 
 const magickReencode = convertViaTmp('magick', (src, dst) => [src, '-quality', '95', dst], 'magick');
@@ -472,7 +489,7 @@ async function processVideo(file, stat, opts) {
 async function processOne(file, state, opts) {
   const stat = await readStat(file.abs);
   const cached = state.entries[file.rel];
-  if (cached && cached.mtime === stat.mtime && cached.size === stat.size) {
+  if (isUnchanged(cached, stat, opts.mtimeTolerance * 1000)) {
     return { ...cached.meta, _cached: true };
   }
   if (stat.size === 0) {
@@ -527,7 +544,13 @@ async function loadState(opts) {
   try {
     const raw = await fs.readFile(statePath, 'utf8');
     const data = JSON.parse(raw);
-    if (data.version === STATE_VERSION && data.config === fp) return data;
+    if (data.version === STATE_VERSION && data.config === fp) {
+      // Entries indexed before zero dates were rejected are reprocessed.
+      for (const [rel, e] of Object.entries(data.entries)) {
+        if (Date.parse(e.meta.date) < MIN_VALID_DATE) delete data.entries[rel];
+      }
+      return data;
+    }
     console.log(`Config changed (${data.config || 'v' + data.version} → ${fp}); wiping derivatives`);
     await fs.rm(path.join(opts.output, 'thumbs'), { recursive: true, force: true });
     await fs.rm(path.join(opts.output, 'previews'), { recursive: true, force: true });
@@ -645,7 +668,11 @@ async function main() {
   );
 }
 
-main().catch((e) => {
-  console.error(e);
-  process.exit(1);
-});
+if (require.main === module) {
+  main().catch((e) => {
+    console.error(e);
+    process.exit(1);
+  });
+}
+
+module.exports = { isUnchanged, dateFromExif, dateFromVideo };

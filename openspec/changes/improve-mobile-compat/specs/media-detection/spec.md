@@ -35,3 +35,10 @@ Empty (0-byte) media files SHALL be counted as skipped, not failed. Every skippe
 #### Scenario: Empty and damaged files
 - **WHEN** the library contains a 0-byte `.MOV` and a truncated `.jpg` that cannot be decoded
 - **THEN** the summary shows 1 skipped and 1 failed, and both appear in `problems.tsv` with their reasons
+
+### Requirement: Zero capture dates ignored
+A capture date that is the zero value of its format SHALL be treated as missing: EXIF `0000:00:00 00:00:00` (any date before 1900) and the QuickTime (1904-01-01) or Unix (1970-01-01) zero epoch in video metadata. The indexer SHALL fall back to the next source (`CreateDate` after `DateTimeOriginal`, then the file modification time). Cached items carrying a date before 1900 SHALL be reprocessed on the next run.
+
+#### Scenario: Camera with an unset clock
+- **WHEN** a JPEG has `DateTimeOriginal` and `CreateDate` equal to `0000:00:00 00:00:00` and the file was modified on 2008-01-18
+- **THEN** the item is dated 2008-01-18, not 1899

@@ -326,9 +326,14 @@ Options:
                         which is right when --input points at the photo
                         library root. 0 makes the whole input one album
                         (use this when testing on a single album).
+  --mtime-tolerance S   A file with the same size and an mtime within S
+                        seconds of the cached one counts as unchanged.
+                        Default: 3. 0 = exact comparison.
 ```
 
 The state cache lives in `<output>/.cache/state.json`. Changing `--thumb-sizes` or `--quality` invalidates the cache automatically and re-encodes all thumbnails.
+
+The cache matches files by path, size and mtime. Two copies of one library (say, the NAS and a USB backup disk) rarely carry identical mtimes — copy tools truncate to whole seconds, FAT rounds to 2 s — so the mtime is compared with a tolerance, and you can build from either copy without re-encoding everything. Files whose dates differ by more than the tolerance are re-encoded once.
 
 ## What gets indexed
 

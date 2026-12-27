@@ -21,7 +21,7 @@ The gallery is slow and partly broken on older phones and non-Safari browsers:
 - `compact-manifest`: manifest v2 format, pre-compressed copy, frontend compatibility with v1/v2, web server serving rules.
 - `original-access`: how the lightbox exposes the original file depending on whether the browser can render it.
 - `album-display-names`: human-readable rendering of album folder names.
-- `media-detection`: content-based format detection, HEIC decoder fallback, poster fallback for short clips, problem-file report.
+- `media-detection`: content-based format detection, HEIC decoder fallback, poster fallback for short clips, problem-file report, zero capture dates ignored.
 
 ### Modified Capabilities
 <!-- none: the repository had no specs before this change -->
