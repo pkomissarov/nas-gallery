@@ -22,6 +22,7 @@ const I18N = {
     all: 'Все',
     empty: 'Ничего не найдено',
     openOriginal: 'Открыть оригинал в новой вкладке',
+    downloadOriginal: 'Скачать оригинал (браузер не покажет этот формат)',
     manifestError: 'Не удалось загрузить manifest.json',
     langLabel: 'Язык',
     months: [
@@ -42,6 +43,7 @@ const I18N = {
     all: 'All',
     empty: 'Nothing found',
     openOriginal: 'Open original in a new tab',
+    downloadOriginal: 'Download original (the browser cannot display this format)',
     manifestError: 'Could not load manifest.json',
     langLabel: 'Language',
     months: [
@@ -66,6 +68,44 @@ function monthName(monthNumber) {
 }
 
 const ORIGINALS_PREFIX = 'originals/';
+
+// Formats browsers can show directly; everything else (HEIC/HEIF, RAW) is offered as a download.
+const RENDERABLE_EXT = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif', 'mp4', 'm4v', 'mov', '3gp']);
+const ICON_OPEN = 'M22 12V8h-4M22 8l-7 7M10 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4';
+const ICON_DOWNLOAD = 'M12 4v11M7 10l5 5 5-5M5 20h14';
+
+function isBrowserRenderable(filename) {
+  const dot = filename.lastIndexOf('.');
+  return dot >= 0 && RENDERABLE_EXT.has(filename.slice(dot + 1).toLowerCase());
+}
+
+// Album folder segment as shown to people: inner runs of "_" become one space,
+// leading/trailing underscores stay (collections like "_iPhone" remain recognisable).
+function displayName(segment) {
+  const m = /^(_*)(.*?)(_*)$/.exec(segment);
+  return m[1] + m[2].replace(/_+/g, ' ') + m[3];
+}
+
+function searchable(s) {
+  return s.toLowerCase().replace(/_/g, ' ');
+}
+
+// Manifest v2: {v: 2, albums: [...], items: [[id, albumIdx, filename, epochSec, w, h, (duration)]]}.
+// v1: {photos: [objects]}. Both become the item objects the rest of the app uses.
+function normalizeManifest(m) {
+  if (!m || m.v !== 2) return (m && m.photos) || [];
+  const albums = m.albums || [];
+  return (m.items || []).map((r) => {
+    const album = albums[r[1]] || '';
+    const item = {
+      id: r[0], album, filename: r[2], path: album ? `${album}/${r[2]}` : r[2],
+      date: new Date(r[3] * 1000).toISOString(), width: r[4], height: r[5],
+      kind: r.length > 6 ? 'video' : 'photo',
+    };
+    if (r.length > 6) item.duration = r[6];
+    return item;
+  });
+}
 const THUMB_SIZES = [256, 512, 1024, 2048];
 const DEFAULT_THUMB = 512;
 const LIGHTBOX_SIZES = [1024, 2048];
@@ -141,7 +181,7 @@ async function init() {
     return;
   }
 
-  state.photos = manifest.photos || [];
+  state.photos = normalizeManifest(manifest);
 
   hydrateFromHash();
   bindEvents();
@@ -187,16 +227,28 @@ function initLightbox() {
       tagName: 'a',
       html: {
         isCustomSVG: true,
-        inner: '<path d="M22 12V8h-4M22 8l-7 7M10 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/>',
+        inner: `<path d="${ICON_OPEN}" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/>`,
         outlineID: 'pswp__icn-open-original',
       },
       onInit: (el, pswp) => {
-        el.setAttribute('target', '_blank');
         el.setAttribute('rel', 'noreferrer');
-        el.setAttribute('title', t('openOriginal'));
         pswp.on('change', () => {
-          const url = pswp.currSlide && pswp.currSlide.data && pswp.currSlide.data.originalUrl;
-          el.href = url || '#';
+          const data = (pswp.currSlide && pswp.currSlide.data) || {};
+          el.href = data.originalUrl || '#';
+          const path = el.querySelector('path');
+          if (data.originalName && !isBrowserRenderable(data.originalName)) {
+            el.removeAttribute('target');
+            el.setAttribute('download', data.originalName);
+            el.setAttribute('title', t('downloadOriginal'));
+            el.setAttribute('aria-label', t('downloadOriginal'));
+            if (path) path.setAttribute('d', ICON_DOWNLOAD);
+          } else {
+            el.removeAttribute('download');
+            el.setAttribute('target', '_blank');
+            el.setAttribute('title', t('openOriginal'));
+            el.setAttribute('aria-label', t('openOriginal'));
+            if (path) path.setAttribute('d', ICON_OPEN);
+          }
         });
       },
     });
@@ -213,6 +265,7 @@ function toSlide(p) {
       type: 'video',
       videoSrc: original,
       originalUrl: original,
+      originalName: p.filename,
       width: lbDims.width,
       height: lbDims.height,
     };
@@ -221,6 +274,7 @@ function toSlide(p) {
     src: thumbSrc(p, LIGHTBOX_MAX),
     srcset: thumbSrcset(p, LIGHTBOX_SIZES),
     originalUrl: original,
+    originalName: p.filename,
     width: lbDims.width,
     height: lbDims.height,
   };
@@ -474,7 +528,7 @@ function passes(p) {
 
 // Same as passes() but skips the check for `exceptFacet` ('album' or 'date').
 // Used by the facet trees so each tree shows counts within the OTHER filters'
-// current state — clicking _iPhone_Pavel collapses the date tree to only the
+// current state — clicking _iPhone_Anna collapses the date tree to only the
 // years that album actually contains, etc.
 function passesExcept(p, exceptFacet) {
   const f = state.filter;
@@ -482,8 +536,8 @@ function passesExcept(p, exceptFacet) {
     if (p.album !== f.album && !p.album.startsWith(f.album + '/')) return false;
   }
   if (f.search) {
-    const q = f.search.toLowerCase();
-    if (!p.filename.toLowerCase().includes(q) && !p.path.toLowerCase().includes(q)) return false;
+    const q = searchable(f.search);
+    if (!searchable(p.filename).includes(q) && !searchable(p.path).includes(q)) return false;
   }
   if (exceptFacet !== 'date' && (f.year || f.month)) {
     const d = new Date(p.date);
@@ -549,7 +603,8 @@ function appendTreeChildren(container, node, facet, activeKey, pathSoFar, sep, d
   for (const [seg, child] of entries) {
     const path = [...pathSoFar, seg];
     const key = path.join(sep);
-    const label = facet === 'date' && pathSoFar.length === 1 ? monthName(parseInt(seg, 10)) : seg;
+    const label = facet === 'date' && pathSoFar.length === 1 ? monthName(parseInt(seg, 10))
+      : facet === 'album' ? displayName(seg) : seg;
     const hasChildren = child.children.size > 0;
     const expanded = hasChildren && isExpanded(facet, key);
     container.appendChild(treeItem(label, key, child.count, facet, key === activeKey, hasChildren, expanded));
@@ -594,7 +649,7 @@ function renderBreadcrumb() {
     let acc = '';
     for (const seg of f.album.split('/')) {
       acc = acc ? `${acc}/${seg}` : seg;
-      parts.push({ label: seg, facet: 'album', key: acc });
+      parts.push({ label: displayName(seg), facet: 'album', key: acc });
     }
   }
   if (f.year) {
@@ -607,6 +662,9 @@ function renderBreadcrumb() {
       });
     }
   }
+
+  const albumParts = parts.filter((p) => p.facet === 'album');
+  document.title = albumParts.length ? `${albumParts[albumParts.length - 1].label} — ${t('title')}` : t('title');
 
   const el = $('breadcrumb');
   el.replaceChildren();

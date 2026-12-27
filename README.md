@@ -161,7 +161,7 @@ dist/
 
 `originals/` is a convenience symlink for local previewing via `python -m http.server`. On the real web host it gets replaced with an `Alias` so no files are duplicated.
 
-Disk math, roughly: 0.5 KB per photo for the manifest entry, and `thumbs/256 + 512 + 1024 + 2048` come out to ~400 KB per photo combined for typical iPhone / DSLR JPEGs. A 50 k-photo library lands around 20 GB.
+Disk math, roughly: ~65 bytes per item for the manifest (~20 bytes gzipped — see *Manifest* below), and `thumbs/256 + 512 + 1024 + 2048` come out to ~400 KB per photo combined for typical iPhone / DSLR JPEGs. A 50 k-photo library lands around 20 GB.
 
 ## Deploy to the web host
 
@@ -227,7 +227,15 @@ alias.url += (
 )
 ```
 
-Full configs (with gzip and cache-headers for thumbs) in `examples/webserver/`.
+Full configs (pre-compressed manifest, cache headers for thumbs) in `examples/webserver/`.
+
+### Manifest
+
+`manifest.json` is compact (format v2): an album table plus one positional row per item — `[id, albumIndex, filename, epochSeconds, width, height]`, videos add `durationSeconds`. It carries only what the front-end reads; EXIF stays in the indexer cache (`dist/.cache/state.json`). A 100 k-item library is ~7 MB raw.
+
+The indexer also writes `manifest.json.gz` (gzip -9). Configure the web server to serve it to browsers that accept gzip (the examples above do: Apache `mod_rewrite` rule, nginx `gzip_static`, lighttpd rewrite) — then a 100 k library downloads in ~2 MB, and the NAS compresses nothing at request time. Without the rule everything still works, just with the larger download. The front-end also reads the older v1 manifest, so front-end and manifest can be deployed in either order.
+
+Album folder names are shown with underscores as spaces (`2024-11_Trip_Sochi` → *2024-11 Trip Sochi*; leading underscores of collection folders like `_iPhone` are kept), and search treats `_` and space alike. Links and filters keep the real folder names.
 
 ## Running it: manual or scheduled
 
@@ -333,9 +341,9 @@ Within each album (see `--album-depth`), files sharing a basename are deduplicat
 ## Limitations
 
 - **macOS-only wrappers today.** The indexer code is portable; the launcher scripts (`.command`) and the launchd plist are not. Linux (cron + `.desktop`) and Windows (`.bat` + Task Scheduler) wrappers are planned.
-- **iOS 12 and older are not supported** (iPad Air 1, iPad mini 2/3, iPhone 5s/6/6+). Thumbnails are WebP, which Safari only learned to decode in iOS 14. Originals delivered as HEIC don't render in `<img>` until Safari 17 / iOS 17. Older HEIC iPhone videos (HEVC/H.265) also won't play on pre-A9 hardware. iOS 13+ and modern Android browsers are fine.
+- **iOS 12 and older are not supported** (iPad Air 1, iPad mini 2/3, iPhone 5s/6/6+). Thumbnails are WebP, which Safari only learned to decode in iOS 14. Originals delivered as HEIC don't render in `<img>` until Safari 17 / iOS 17. Older HEIC iPhone videos (HEVC/H.265) also won't play on pre-A9 hardware. iOS 14+ and modern Android browsers are fine.
 - **No upscaling.** A 400 × 300 source produces a 400 × 300 file for every requested thumb size larger than 400. Browser still picks the right size from `srcset`.
-- **No re-encode of originals.** HEIC originals open in browsers that support them (Safari 17+, iOS 17+) and download elsewhere. RAW always downloads. Videos use whatever codec they were shot with — HEVC clips need a hardware/software decoder on the playing device.
+- **No re-encode of originals.** The lightbox always shows the WebP derivatives, so HEIC and RAW photos display everywhere. The original-file button opens JPEG/PNG/WebP/GIF/video in a new tab and turns into *Download original* for HEIC/HEIF and RAW, which browsers can't display. Videos use whatever codec they were shot with — HEVC clips need a hardware/software decoder on the playing device.
 - **No face detection or semantic search.** The current build is a navigation + viewing tool. CLIP-based search and face clustering are feasible follow-ups (the indexer can be extended without changing the front-end's manifest shape).
 
 ## License

@@ -7,6 +7,7 @@ const os = require('node:os');
 const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
 const { performance } = require('node:perf_hooks');
+const zlib = require('node:zlib');
 const sharp = require('sharp');
 const exifr = require('exifr');
 
@@ -109,7 +110,12 @@ async function walk(root, albumDepth) {
     }
     for (const ent of entries) {
       if (ent.name.startsWith('.')) continue;
-      const abs = path.join(dir, ent.name);
+      let abs = path.join(dir, ent.name);
+      // macOS can list a name in NFD (exFAT via fskit) yet only open it in NFC.
+      const nfcName = ent.name.normalize('NFC');
+      if (nfcName !== ent.name) {
+        try { await fs.lstat(abs); } catch { abs = path.join(dir, nfcName); }
+      }
       if (ent.isDirectory()) {
         await visit(abs);
         continue;
@@ -117,7 +123,9 @@ async function walk(root, albumDepth) {
       if (!ent.isFile()) continue;
       const info = getMediaInfo(ent.name);
       if (!info) continue;
-      all.push({ abs, rel: path.relative(root, abs), info });
+      // IDs and manifest paths use NFC so they match the web server's file names
+      // whichever copy of the library (local disk, NFS, SMB) the indexer read.
+      all.push({ abs, rel: path.relative(root, abs).normalize('NFC'), info });
     }
   }
   await visit(root);
@@ -148,6 +156,39 @@ async function walk(root, albumDepth) {
     }
   }
   return { files: kept, droppedDupes };
+}
+
+// Actual format from the leading bytes: extensions lie in real libraries (HEIC or video saved
+// as .JPG, Live Photo motion saved as .HEIC). null = not recognised, the extension decides.
+const HEIF_IMAGE_BRANDS = new Set(['heic', 'heix', 'hevc', 'hevx', 'heim', 'heis', 'mif1', 'msf1', 'avif', 'avis']);
+const VIDEO_BRAND_RE = /^(qt {2}|isom|iso[2-9]|mp4[12]|M4V |M4VP|3gp|3g2|MSNV|avc1|dash|f4v )/;
+const QT_ATOMS = new Set(['moov', 'mdat', 'wide', 'free', 'skip', 'pnot']);
+
+async function sniffFormat(absPath) {
+  let fh;
+  try {
+    fh = await fs.open(absPath, 'r');
+    const { buffer, bytesRead } = await fh.read(Buffer.alloc(32), 0, 32, 0);
+    const b = buffer.subarray(0, bytesRead);
+    const at = (from, to) => b.subarray(from, to).toString('latin1');
+    if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'jpeg';
+    if (at(0, 8) === '\x89PNG\r\n\x1a\n') return 'png';
+    if (at(0, 4) === 'GIF8') return 'gif';
+    if (at(0, 4) === 'RIFF' && at(8, 12) === 'WEBP') return 'webp';
+    if (at(4, 8) === 'ftyp') {
+      const brand = at(8, 12);
+      if (HEIF_IMAGE_BRANDS.has(brand)) return 'heic';
+      if (VIDEO_BRAND_RE.test(brand)) return 'video';
+      return null;
+    }
+    if (QT_ATOMS.has(at(4, 8))) return 'video';
+    if (at(0, 5) === '<?xml' || at(0, 10) === '<x:xmpmeta') return 'xml';
+    return null;
+  } catch {
+    return null;
+  } finally {
+    if (fh) await fh.close().catch(() => {});
+  }
 }
 
 function stableId(relPath) {
@@ -187,12 +228,12 @@ async function makeDerivativesFromBuffer(buf, id, opts) {
   return { natural };
 }
 
-function ffmpegPoster(absPath) {
+function ffmpegFrame(absPath, seekArgs) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let stderr = '';
     const proc = spawn('ffmpeg', [
-      '-ss', '0.5',
+      ...seekArgs,
       '-i', absPath,
       '-vframes', '1', '-an',
       '-f', 'image2pipe', '-vcodec', 'mjpeg', '-q:v', '2',
@@ -206,6 +247,15 @@ function ffmpegPoster(absPath) {
       else reject(new Error(`ffmpeg exit ${code}: ${stderr.slice(-400)}`));
     });
   });
+}
+
+// Poster at 0.5 s; clips shorter than that have no frame there, so fall back to the first frame.
+async function ffmpegPoster(absPath) {
+  try {
+    return await ffmpegFrame(absPath, ['-ss', '0.5']);
+  } catch {
+    return await ffmpegFrame(absPath, []);
+  }
 }
 
 function runExiftool(args) {
@@ -228,40 +278,57 @@ async function extractRawPreview(absPath) {
   return null;
 }
 
-function magickToJpeg(absPath) {
-  // ImageMagick handles HEIC variants (HEVC Main Still Picture Profile,
-  // newer iPhone encodings) that sharp's bundled libheif and macOS sips
-  // both refuse. magick can't write binary to stdout cleanly either, so
-  // we round-trip through a tmp file.
-  const tmpPath = path.join(os.tmpdir(),
-    `pg-heic-${process.pid}-${crypto.randomBytes(6).toString('hex')}.jpg`);
-  return new Promise((resolve, reject) => {
-    const proc = spawn('magick', [absPath, '-quality', '95', tmpPath],
-      { stdio: ['ignore', 'ignore', 'pipe'] });
-    let stderr = '';
-    proc.stderr.on('data', (c) => stderr += c);
-    proc.on('error', reject);
-    proc.on('close', async (code) => {
-      if (code !== 0) {
-        await fs.rm(tmpPath, { force: true }).catch(() => {});
-        return reject(new Error(`magick exit ${code}: ${stderr.slice(-200)}`));
-      }
-      try {
-        const buf = await fs.readFile(tmpPath);
-        resolve(buf);
-      } catch (err) {
-        reject(err);
-      } finally {
-        await fs.rm(tmpPath, { force: true }).catch(() => {});
-      }
-    });
-  });
+// Run an external converter that writes a JPEG to a tmp file, return the bytes.
+function convertViaTmp(cmd, argsFor, label) {
+  return async (absPath) => {
+    const tmpPath = path.join(os.tmpdir(),
+      `pg-heic-${process.pid}-${crypto.randomBytes(6).toString('hex')}.jpg`);
+    try {
+      await new Promise((resolve, reject) => {
+        const proc = spawn(cmd, argsFor(absPath, tmpPath), { stdio: ['ignore', 'ignore', 'pipe'] });
+        let stderr = '';
+        proc.stderr.on('data', (c) => stderr += c);
+        proc.on('error', reject);
+        proc.on('close', (code) => code === 0 ? resolve()
+          : reject(new Error(`${label} exit ${code}: ${stderr.slice(-200).trim()}`)));
+      });
+      const buf = await fs.readFile(tmpPath);
+      if (buf.length === 0) throw new Error(`${label}: empty output`);
+      return buf;
+    } finally {
+      await fs.rm(tmpPath, { force: true }).catch(() => {});
+    }
+  };
 }
 
-async function loadPhotoBuffer(absPath) {
+// HEIC decoders, tried in order. ImageMagick handles HEIC variants (HEVC Main Still Picture
+// Profile, newer iPhone encodings) that sharp's bundled libheif refuses; macOS sips (ImageIO)
+// is the fallback when ImageMagick's HEIC module is unavailable or broken (e.g. a Homebrew
+// libheif/x265 mismatch). Both keep EXIF (date, orientation), which the indexer relies on.
+const HEIC_DECODERS = [
+  convertViaTmp('magick', (src, dst) => [src, '-quality', '95', dst], 'magick'),
+  ...(process.platform === 'darwin'
+    ? [convertViaTmp('sips', (src, dst) => ['-s', 'format', 'jpeg', '-s', 'formatOptions', '95', src, '--out', dst], 'sips')]
+    : []),
+];
+
+async function heicToJpeg(absPath) {
+  const errors = [];
+  for (const decode of HEIC_DECODERS) {
+    try {
+      return await decode(absPath);
+    } catch (err) {
+      errors.push(err.message);
+    }
+  }
+  throw new Error(errors.join(' | '));
+}
+
+async function loadPhotoBuffer(absPath, sniffed) {
   const ext = path.extname(absPath).toLowerCase();
-  if (ext === '.heic' || ext === '.heif') {
-    return await magickToJpeg(absPath);
+  const isHeif = sniffed ? sniffed === 'heic' : (ext === '.heic' || ext === '.heif');
+  if (isHeif) {
+    return await heicToJpeg(absPath);
   }
   return await fs.readFile(absPath);
 }
@@ -313,10 +380,25 @@ function dateFromVideo(probe, fallbackMtime) {
   return new Date(fallbackMtime).toISOString();
 }
 
+const magickReencode = convertViaTmp('magick', (src, dst) => [src, '-quality', '95', dst], 'magick');
+
 async function processPhoto(file, stat, opts) {
   const id = stableId(file.rel);
-  const buf = await loadPhotoBuffer(file.abs);
-  const [exif, dims] = await Promise.all([readExif(buf), makeDerivativesFromBuffer(buf, id, opts)]);
+  let buf = await loadPhotoBuffer(file.abs, file.sniffed);
+  let dims;
+  try {
+    dims = await makeDerivativesFromBuffer(buf, id, opts);
+  } catch (err) {
+    // sharp gives up on some damaged files (e.g. truncated JPEGs) that ImageMagick still
+    // decodes, filling the missing part — a partial picture beats a missing one.
+    try {
+      buf = await magickReencode(file.abs);
+      dims = await makeDerivativesFromBuffer(buf, id, opts);
+    } catch (err2) {
+      throw new Error(`${err.message} | magick fallback: ${err2.message}`);
+    }
+  }
+  const exif = await readExif(buf);
   return {
     id,
     path: file.rel,
@@ -393,10 +475,28 @@ async function processOne(file, state, opts) {
   if (cached && cached.mtime === stat.mtime && cached.size === stat.size) {
     return { ...cached.meta, _cached: true };
   }
+  if (stat.size === 0) {
+    const err = new Error('empty file (0 bytes)');
+    err.skip = true;
+    throw err;
+  }
+  let kind = file.info.kind;
+  let sniffed = null;
+  if (kind !== 'raw') {
+    sniffed = await sniffFormat(file.abs);
+    if (sniffed === 'xml') {
+      const err = new Error('not media: XML/XMP sidecar with a media extension');
+      err.skip = true;
+      throw err;
+    }
+    if (sniffed === 'video') kind = 'video';
+    else if (sniffed && kind === 'video') kind = 'photo';
+  }
+  const f = { ...file, sniffed };
   let meta;
-  if (file.info.kind === 'video') meta = await processVideo(file, stat, opts);
-  else if (file.info.kind === 'raw') meta = await processRaw(file, stat, opts);
-  else meta = await processPhoto(file, stat, opts);
+  if (kind === 'video') meta = await processVideo(f, stat, opts);
+  else if (kind === 'raw') meta = await processRaw(f, stat, opts);
+  else meta = await processPhoto(f, stat, opts);
   state.entries[file.rel] = { mtime: stat.mtime, size: stat.size, meta };
   return meta;
 }
@@ -456,6 +556,36 @@ async function cleanupOrphans(seenPaths, state, opts) {
   return removed;
 }
 
+// Manifest v2: an album table plus compact positional rows — only what the frontend reads.
+//   photo: [id, albumIndex, filename, epochSeconds, width, height]
+//   video: [id, albumIndex, filename, epochSeconds, width, height, durationSeconds]
+// EXIF stays in the state cache (dist/.cache/state.json) for future use.
+function buildManifest(items) {
+  const albums = [...new Set(items.map((p) => p.album || ''))].sort();
+  const index = new Map(albums.map((a, i) => [a, i]));
+  const rows = items.map((p) => {
+    const row = [p.id, index.get(p.album || ''), p.filename, Math.round(Date.parse(p.date) / 1000),
+      p.width || 0, p.height || 0];
+    if (p.kind === 'video') row.push(Math.round((p.duration || 0) * 10) / 10);
+    return row;
+  });
+  return { v: 2, generated: new Date().toISOString(), count: rows.length, albums, items: rows };
+}
+
+async function writeAtomic(file, data) {
+  const tmp = `${file}.tmp-${process.pid}`;
+  await fs.writeFile(tmp, data);
+  await fs.rename(tmp, file);
+}
+
+async function writeManifest(items, outDir) {
+  const json = Buffer.from(JSON.stringify(buildManifest(items)));
+  const gz = zlib.gzipSync(json, { level: 9 });
+  await writeAtomic(path.join(outDir, 'manifest.json'), json);
+  await writeAtomic(path.join(outDir, 'manifest.json.gz'), gz);
+  console.log(`Manifest: ${(json.length / 1e6).toFixed(1)} MB (${(gz.length / 1e6).toFixed(1)} MB gzipped)`);
+}
+
 function logProgress(done, total) {
   if (done === total || done % 25 === 0) {
     const pct = ((done / total) * 100).toFixed(0);
@@ -478,7 +608,8 @@ async function main() {
   if (files.length === 0) return;
 
   const t0 = performance.now();
-  let cachedCount = 0, newCount = 0, failCount = 0, videoCount = 0;
+  let cachedCount = 0, newCount = 0, failCount = 0, skipCount = 0, videoCount = 0;
+  const problems = [];
 
   const results = await pmap(files, async (file) => {
     try {
@@ -488,8 +619,10 @@ async function main() {
       const { _cached, ...clean } = meta;
       return clean;
     } catch (err) {
-      console.error(`\n! ${file.rel}: ${err.message}`);
-      failCount++;
+      const reason = String(err.message).replace(/\s+/g, ' ').slice(0, 300);
+      problems.push(`${err.skip ? 'skipped' : 'failed'}\t${file.rel}\t${reason}`);
+      if (err.skip) skipCount++;
+      else { console.error(`\n! ${file.rel}: ${err.message}`); failCount++; }
       return null;
     }
   }, CONCURRENCY, logProgress);
@@ -498,19 +631,17 @@ async function main() {
   const seen = new Set(files.map(f => f.rel));
   const orphans = await cleanupOrphans(seen, state, opts);
 
-  const manifest = {
-    generated: new Date().toISOString(),
-    count: items.length,
-    photos: items,
-  };
-
-  await fs.writeFile(path.join(opts.output, 'manifest.json'), JSON.stringify(manifest));
+  await writeManifest(items, opts.output);
+  const problemsPath = path.join(opts.output, '.cache', 'problems.tsv');
+  await fs.mkdir(path.dirname(problemsPath), { recursive: true });
+  await writeAtomic(problemsPath, problems.sort().join('\n') + (problems.length ? '\n' : ''));
   await saveState(state, opts);
 
   const elapsed = ((performance.now() - t0) / 1000).toFixed(1);
   console.log(
     `Done in ${elapsed}s: ${newCount} new, ${cachedCount} cached, ` +
-    `${failCount} failed, ${videoCount} videos, ${orphans} orphans cleaned`
+    `${failCount} failed, ${skipCount} skipped (empty or not media), ${videoCount} videos, ${orphans} orphans cleaned` +
+    (problems.length ? `\nProblem files listed in ${path.join(opts.output, '.cache', 'problems.tsv')}` : '')
   );
 }
 

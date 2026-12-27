@@ -28,6 +28,7 @@ echo "==> Copying frontend"
 rsync -a --delete \
   --exclude '.DS_Store' \
   --exclude '/manifest.json' \
+  --exclude '/manifest.json.gz' \
   --exclude '/thumbs/' \
   --exclude '/.cache/' \
   --exclude '/originals' \

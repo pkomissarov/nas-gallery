@@ -1,0 +1,20 @@
+schema: spec-driven
+
+context: |
+  Language: English (public repository).
+
+  Project: NAS Gallery — a static photo gallery for weak NAS boxes. A fast machine runs the
+  indexer (Node 22: sharp, exifr, ffmpeg/ffprobe, exiftool, ImageMagick) and produces dist/
+  (manifest + WebP thumbnails 256/512/1024/2048 + frontend). The NAS only serves static files
+  (Apache/nginx/lighttpd); originals are served from the photo share via an alias (`originals/`).
+  Frontend: plain HTML/CSS/vanilla JS + PhotoSwipe v5, no build step.
+
+  Constraints:
+  - The NAS is tiny (reference: WD My Cloud Gen 1, 2x Cortex-A9 650 MHz, 256 MB RAM): never move
+    CPU-heavy work (decoding, transcoding, compression) onto the NAS at request time.
+  - Library scale: ~100k items, hundreds of albums; manifest size and parse time matter on old phones.
+  - Supported browsers: Safari 14+ (WebP), current Chrome/Firefox/Edge, Android. iOS 12 is explicitly
+    unsupported (no WebP). HEIC in <img> only works in Safari 17+.
+  - Incremental builds: state cache in dist/.cache/state.json; changing the manifest format must not
+    force re-generating thumbnails.
+  - Everything stays generic: no paths, hosts or album names of one installation in code or docs.
