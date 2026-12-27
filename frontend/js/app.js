@@ -19,6 +19,11 @@ const I18N = {
     scaleLarge: 'Крупные плитки',
     facetAlbums: 'Папки',
     facetDates: 'По дате',
+    orderLabel: 'Порядок',
+    orderNewest: 'Новые',
+    orderOldest: 'Старые',
+    orderNewestHint: 'Новые сначала (внутри альбома — всегда по порядку съёмки)',
+    orderOldestHint: 'Старые сначала (внутри альбома — всегда по порядку съёмки)',
     all: 'Все',
     empty: 'Ничего не найдено',
     openOriginal: 'Открыть оригинал в новой вкладке',
@@ -40,6 +45,11 @@ const I18N = {
     scaleLarge: 'Large tiles',
     facetAlbums: 'Folders',
     facetDates: 'By date',
+    orderLabel: 'Order',
+    orderNewest: 'Newest',
+    orderOldest: 'Oldest',
+    orderNewestHint: 'Newest first (albums always show photos in shooting order)',
+    orderOldestHint: 'Oldest first (albums always show photos in shooting order)',
     all: 'All',
     empty: 'Nothing found',
     openOriginal: 'Open original in a new tab',
@@ -86,6 +96,30 @@ function displayName(segment) {
   return m[1] + m[2].replace(/_+/g, ' ') + m[3];
 }
 
+// Folder names starting with a date (2024, 2024-11, 2024_11_17, 20241117 …) sort by that date;
+// the key is its digits, so a year-only folder sits next to that year's months.
+const LEADING_DATE_RE = /^((?:19|20)\d\d)(?:[-_. ]?(0[1-9]|1[0-2])(?:[-_. ]?(0[1-9]|[12]\d|3[01]))?)?(?!\d)/;
+
+function leadingDateKey(name) {
+  const m = LEADING_DATE_RE.exec(name);
+  return m ? m[1] + (m[2] || '') + (m[3] || '') : null;
+}
+
+// Dated folders first in the chosen direction, then undated ones by name (2_… before 10_…).
+function compareFolders(a, b, newestFirst) {
+  const ka = leadingDateKey(a);
+  const kb = leadingDateKey(b);
+  if (ka && !kb) return -1;
+  if (!ka && kb) return 1;
+  if (ka && kb && ka !== kb) return (ka < kb) === newestFirst ? 1 : -1;
+  return a.localeCompare(b, undefined, { numeric: true });
+}
+
+// `list` comes newest first (manifest order). An album reads as a story, oldest first.
+function orderForGrid(list, newestFirst, albumSelected) {
+  return newestFirst && !albumSelected ? list : list.reverse();
+}
+
 function searchable(s) {
   return s.toLowerCase().replace(/_/g, ' ');
 }
@@ -113,6 +147,8 @@ const LIGHTBOX_MAX = 2048;
 const SCALES = ['small', 'medium', 'large'];
 const SCALE_STORAGE_KEY = 'gallery.scale';
 const EXPANDED_STORAGE_KEY = 'gallery.expanded';
+const ORDER_STORAGE_KEY = 'gallery.order';
+const ORDERS = ['newest', 'oldest'];
 
 const SCALE_PARAMS = {
   small:  { rowHeight: 130, maxPerRow: 12 },
@@ -129,6 +165,7 @@ const state = {
   totalHeight: 0,
   filter: { album: '', year: '', month: '', search: '' },
   expanded: new Set(),
+  order: 'newest',
 };
 
 const $ = (id) => document.getElementById(id);
@@ -169,6 +206,7 @@ async function init() {
   currentScale = loadScale();
   applyScale(currentScale);
   state.expanded = loadExpanded();
+  applyOrder(loadOrder());
 
   let manifest;
   try {
@@ -307,6 +345,14 @@ function bindEvents() {
     buildLayout();
   });
 
+  document.querySelector('.sidebar__order').addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-order]');
+    if (!btn || btn.dataset.order === state.order) return;
+    applyOrder(btn.dataset.order);
+    saveOrder(state.order);
+    renderAll();
+  });
+
   document.querySelector('.topbar__lang').addEventListener('click', (e) => {
     const btn = e.target.closest('button[data-lang]');
     if (!btn || btn.dataset.lang === currentLang) return;
@@ -429,6 +475,25 @@ function loadScale() {
 
 function saveScale(scale) {
   try { localStorage.setItem(SCALE_STORAGE_KEY, scale); } catch (_) {}
+}
+
+function loadOrder() {
+  try {
+    const v = localStorage.getItem(ORDER_STORAGE_KEY);
+    if (ORDERS.includes(v)) return v;
+  } catch (_) { /* ignore */ }
+  return 'newest';
+}
+
+function saveOrder(order) {
+  try { localStorage.setItem(ORDER_STORAGE_KEY, order); } catch (_) { /* ignore */ }
+}
+
+function applyOrder(order) {
+  state.order = ORDERS.includes(order) ? order : 'newest';
+  document.querySelectorAll('.sidebar__order button').forEach((b) => {
+    b.setAttribute('aria-pressed', b.dataset.order === state.order ? 'true' : 'false');
+  });
 }
 
 function loadExpanded() {
@@ -580,7 +645,7 @@ function renderFacets() {
   const folderEl = $('folder-tree');
   folderEl.replaceChildren();
   folderEl.appendChild(treeItem(t('all'), '', albumRoot.count, 'album', state.filter.album === '', false, false));
-  appendTreeChildren(folderEl, albumRoot, 'album', state.filter.album, [], '/', false);
+  appendTreeChildren(folderEl, albumRoot, 'album', state.filter.album, [], '/');
 
   const dateScope = state.photos.filter((p) => passesExcept(p, 'date'));
   const dateRoot = buildHierarchy(dateScope, (p) => {
@@ -593,12 +658,14 @@ function renderFacets() {
     ? `${state.filter.year}-${state.filter.month}`
     : state.filter.year;
   dateEl.appendChild(treeItem(t('all'), '', dateRoot.count, 'date', !activeDateKey, false, false));
-  appendTreeChildren(dateEl, dateRoot, 'date', activeDateKey, [], '-', true);
+  appendTreeChildren(dateEl, dateRoot, 'date', activeDateKey, [], '-');
 }
 
-function appendTreeChildren(container, node, facet, activeKey, pathSoFar, sep, dateReverse) {
+function appendTreeChildren(container, node, facet, activeKey, pathSoFar, sep) {
+  const newest = state.order === 'newest';
   const entries = [...node.children.entries()].sort((a, b) => {
-    return dateReverse ? b[0].localeCompare(a[0]) : a[0].localeCompare(b[0]);
+    if (facet === 'album') return compareFolders(a[0], b[0], newest);
+    return newest ? b[0].localeCompare(a[0]) : a[0].localeCompare(b[0]);
   });
   for (const [seg, child] of entries) {
     const path = [...pathSoFar, seg];
@@ -611,7 +678,7 @@ function appendTreeChildren(container, node, facet, activeKey, pathSoFar, sep, d
     if (hasChildren) {
       const childContainer = document.createElement('div');
       childContainer.className = 'tree__children' + (expanded ? ' tree__children--expanded' : '');
-      appendTreeChildren(childContainer, child, facet, activeKey, path, sep, dateReverse);
+      appendTreeChildren(childContainer, child, facet, activeKey, path, sep);
       container.appendChild(childContainer);
     }
   }
@@ -689,7 +756,7 @@ function renderBreadcrumb() {
 }
 
 function renderGrid() {
-  state.filtered = state.photos.filter(passes);
+  state.filtered = orderForGrid(state.photos.filter(passes), state.order === 'newest', !!state.filter.album);
 
   $('count').textContent = state.filtered.length === state.photos.length
     ? `${state.photos.length}`

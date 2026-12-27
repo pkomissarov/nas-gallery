@@ -237,6 +237,8 @@ The indexer also writes `manifest.json.gz` (gzip -9). Configure the web server t
 
 Album folder names are shown with underscores as spaces (`2024-11_Trip_Sochi` → *2024-11 Trip Sochi*; leading underscores of collection folders like `_iPhone` are kept), and search treats `_` and space alike. Links and filters keep the real folder names.
 
+Folders whose names start with a date — `2024`, `2024-11`, `2024_11`, `2024.11`, `2024-11-17`, `20241117`, followed by anything — are sorted by that date; all other folders follow them alphabetically (numbers by value, so `2_…` comes before `10_…`). A switch at the top of the sidebar, *Newest / Oldest*, sets the direction for dated folders, the date tree and the photo grid; the choice is remembered in the browser. Inside a selected album photos always run in shooting order, oldest first, so an event reads from start to end. Libraries without dated folder names keep a plain alphabetical tree.
+
 ## Running it: manual or scheduled
 
 The indexer is incremental — untouched files cost nothing on a second run. Pick whichever trigger fits how often you add photos.

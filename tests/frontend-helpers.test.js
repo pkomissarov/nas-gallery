@@ -1,4 +1,4 @@
-// node --test tests/ — pure helpers from frontend/js/app.js, loaded without a browser.
+// node --test tests/*.test.js — pure helpers from frontend/js/app.js, loaded without a browser.
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert');
@@ -17,10 +17,10 @@ function extract(name) {
   }
   throw new Error(`unbalanced ${name}`);
 }
-const consts = src.match(/const RENDERABLE_EXT = .*\n/)[0];
+const consts = ['RENDERABLE_EXT', 'LEADING_DATE_RE'].map((c) => src.match(new RegExp(`const ${c} = .*\\n`))[0]);
+const fns = ['isBrowserRenderable', 'displayName', 'searchable', 'normalizeManifest', 'leadingDateKey', 'compareFolders', 'orderForGrid'];
 const ctx = vm.createContext({});
-vm.runInContext([consts, ...['isBrowserRenderable', 'displayName', 'searchable', 'normalizeManifest'].map(extract)].join('\n')
-  + '\nthis.h = {isBrowserRenderable, displayName, searchable, normalizeManifest};', ctx);
+vm.runInContext([...consts, ...fns.map(extract)].join('\n') + `\nthis.h = {${fns.join(', ')}};`, ctx);
 const h = ctx.h;
 
 test('displayName', () => {
@@ -69,4 +69,49 @@ test('real library: v2 built by the indexer matches v1 on every field the fronte
     for (const k of ['id', 'album', 'filename', 'path', 'kind', 'width', 'height']) assert.strictEqual(b[k], a[k] || (k === 'album' ? '' : a[k]), `${k} @ ${a.path}`);
     assert.strictEqual(Date.parse(b.date), Math.round(Date.parse(a.date) / 1000) * 1000, `date @ ${a.path}`);
   }
+});
+
+const sortFolders = (names, newest) => [...names].sort((a, b) => h.compareFolders(a, b, newest));
+
+test('leading date key', () => {
+  assert.strictEqual(h.leadingDateKey('2024-11_Trip'), '202411');
+  assert.strictEqual(h.leadingDateKey('2007_USA'), '2007');
+  assert.strictEqual(h.leadingDateKey('20241117 Party'), '20241117');
+  assert.strictEqual(h.leadingDateKey('2013.08.28'), '20130828');
+  assert.strictEqual(h.leadingDateKey('2019-Jun'), '2019');
+  for (const n of ['1_Rehearsal', '10_Party', '20245_Archive', '1234_x', '_Collection', 'Holidays']) {
+    assert.strictEqual(h.leadingDateKey(n), null, n);
+  }
+});
+
+test('folders: dated by date in both directions, undated after them by name', () => {
+  const names = ['Holidays', '2008-08_Wedding', '_Collection_B', '2026-11_Trip', '2026_Misc', '_Collection_A', '2026-12_Trip'];
+  const undated = sortFolders(['Holidays', '_Collection_B', '_Collection_A'], true);
+  assert.deepStrictEqual(sortFolders(names, true),
+    ['2026-12_Trip', '2026-11_Trip', '2026_Misc', '2008-08_Wedding', ...undated]);
+  assert.deepStrictEqual(sortFolders(names, false),
+    ['2008-08_Wedding', '2026_Misc', '2026-11_Trip', '2026-12_Trip', ...undated]);
+  assert.deepStrictEqual(sortFolders(['10_Party', '20245_Archive', '2_Exams', '1_Rehearsal'], true),
+    ['1_Rehearsal', '2_Exams', '10_Party', '20245_Archive']);
+  assert.deepStrictEqual(sortFolders(['2024-04_B', '2024-04_A'], true), ['2024-04_A', '2024-04_B']);
+});
+
+test('grid order: switch outside albums, shooting order inside', () => {
+  const newestFirst = () => ['c', 'b', 'a'];
+  assert.deepStrictEqual(h.orderForGrid(newestFirst(), true, false), ['c', 'b', 'a']);
+  assert.deepStrictEqual(h.orderForGrid(newestFirst(), false, false), ['a', 'b', 'c']);
+  assert.deepStrictEqual(h.orderForGrid(newestFirst(), true, true), ['a', 'b', 'c']);
+  assert.deepStrictEqual(h.orderForGrid(newestFirst(), false, true), ['a', 'b', 'c']);
+});
+
+const DIST = path.join(__dirname, '../dist/manifest.json');
+test('real library: newest dated folder on top, undated at the bottom', { skip: !fs.existsSync(DIST) }, () => {
+  const items = h.normalizeManifest(JSON.parse(fs.readFileSync(DIST, 'utf8')));
+  const top = [...new Set(items.map((p) => p.album.split('/')[0]).filter(Boolean))];
+  const sorted = sortFolders(top, true);
+  const dated = sorted.filter((n) => h.leadingDateKey(n));
+  assert.ok(dated.length > 0);
+  assert.deepStrictEqual(sorted.slice(0, dated.length), dated);
+  const newestKey = top.map(h.leadingDateKey).filter(Boolean).sort().pop();
+  assert.strictEqual(h.leadingDateKey(sorted[0]), newestKey);
 });

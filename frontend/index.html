@@ -36,6 +36,10 @@
 
 <div class="layout">
   <aside class="sidebar" id="sidebar">
+    <div class="sidebar__order" role="group" data-i18n-aria="orderLabel" aria-label="Порядок">
+      <button type="button" data-order="newest" data-i18n="orderNewest" data-i18n-aria="orderNewestHint">Новые</button>
+      <button type="button" data-order="oldest" data-i18n="orderOldest" data-i18n-aria="orderOldestHint">Старые</button>
+    </div>
     <section class="facet">
       <h2 class="facet__title" data-i18n="facetAlbums">Папки</h2>
       <div class="tree" id="folder-tree"></div>

@@ -96,7 +96,8 @@ a { color: inherit; }
 .topbar__search:focus { border-color: var(--accent); }
 
 .topbar__scale,
-.topbar__lang {
+.topbar__lang,
+.sidebar__order {
   display: inline-flex;
   background: var(--surface);
   border: 1px solid var(--border);
@@ -104,7 +105,8 @@ a { color: inherit; }
   padding: 2px;
 }
 .topbar__scale { margin-left: auto; }
-.topbar__lang button {
+.topbar__lang button,
+.sidebar__order button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -118,8 +120,10 @@ a { color: inherit; }
   border-radius: 999px;
   transition: background 0.15s, color 0.15s;
 }
-.topbar__lang button:hover { color: var(--fg); }
-.topbar__lang button[aria-pressed="true"] {
+.topbar__lang button:hover,
+.sidebar__order button:hover { color: var(--fg); }
+.topbar__lang button[aria-pressed="true"],
+.sidebar__order button[aria-pressed="true"] {
   background: var(--bg);
   color: var(--fg);
   box-shadow: 0 0 0 1px var(--border);
@@ -165,6 +169,7 @@ a { color: inherit; }
   overflow-y: auto;
 }
 
+.sidebar__order { margin: 0 0.5rem 1rem; }
 .facet { margin-bottom: 1.5rem; }
 .facet__title {
   margin: 0 0.5rem 0.5rem;
@@ -319,6 +324,12 @@ a { color: inherit; }
   max-width: 100%;
   max-height: 100%;
   outline: none;
+}
+/* The icon is a stroked path drawn in currentColor; PhotoSwipe sets `color` of icons to its
+   outline grey, so without this the button looks disabled next to the white filled icons. */
+.pswp__button--open-original .pswp__icn {
+  color: var(--pswp-icon-color);
+  filter: drop-shadow(0 0 1px var(--pswp-icon-stroke-color));
 }
 
 
