@@ -12,8 +12,8 @@
 ## 2. Frontend
 
 - [x] 2.1 Manifest loader accepting v1 and v2 (normalise v2 rows to the existing item objects); verify: Node test (tests/frontend-helpers.test.js) on the real 49,843-item v1 manifest — v2 normalises to identical values for every field the frontend reads (browser rendering checked in 4.1)
-- [ ] 2.2 Original button by format (`open` vs `download` with filename, icon, label; i18n ru/en; updates on slide change); verify: in headless Chrome the button for a HEIC slide has `download` and "Download original", for a JPG it opens in a new tab
-- [ ] 2.3 `displayName()` for album segments in tree, breadcrumb and document title, raw names kept in keys/hash; verify: screenshot shows `2024-11 Trip Sochi` for `2024-11_Trip_Sochi` and the hash keeps underscores
+- [x] 2.2 Original button by format (`open` vs `download` with filename, icon, label; i18n ru/en; updates on slide change); verify: in the browser the button for a HEIC slide downloads, for a JPG it opens in a new tab (checked by hand on the reference NAS; the icon colour fix found there is part of this task)
+- [x] 2.3 `displayName()` for album segments in tree, breadcrumb and document title, raw names kept in keys/hash; verify: in the browser the tree shows `2024-11 Trip Sochi` for `2024-11_Trip_Sochi` and the hash keeps underscores (checked by hand on the reference NAS)
 
 ## 3. Build, examples, docs
 

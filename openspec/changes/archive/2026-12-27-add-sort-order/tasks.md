@@ -5,10 +5,10 @@
 
 ## 2. Switch and grid
 
-- [ ] 2.1 Order switch in the sidebar (markup, styles, i18n ru/en, localStorage `gallery.order`, default newest first, re-render on change); verify: in the browser the switch reorders both trees and the grid and survives a reload
-- [ ] 2.2 Grid order: reversed for "Oldest first" and always oldest first inside a selected album; verify: node test of the order function; in the browser an album opens with its earliest photo first
+- [x] 2.1 Order switch in the sidebar (markup, styles, i18n ru/en, localStorage `gallery.order`, default newest first, re-render on change); verify: in the browser the switch reorders both trees and the grid and survives a reload
+- [x] 2.2 Grid order: reversed for "Oldest first" and always oldest first inside a selected album; verify: node test of the order function; in the browser an album opens with its earliest photo first
 
 ## 3. Docs and rollout
 
 - [x] 3.1 README: folder order rule and the switch; verify: README matches the behaviour
-- [ ] 3.2 Deploy the frontend to the reference NAS (frontend files only); verify: gallery loads, the switch works on desktop and phone
+- [x] 3.2 Deploy the frontend to the reference NAS (frontend files only); verify: gallery loads, the switch works on desktop and phone
