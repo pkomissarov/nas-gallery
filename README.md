@@ -343,7 +343,7 @@ The cache matches files by path, size and mtime. Two copies of one library (say,
 - **Videos**: MOV / MP4 / M4V / 3GP — poster frame via ffmpeg, duration via ffprobe
 - **RAW**: DNG / CR2 / CR3 / CRW / NEF / ARW / RAF / ORF / RW2 — embedded JPEG preview via exiftool. The full RAW bytes aren't decoded; the camera's baked-in preview is what's surfaced for browsing. Clicking "open original" downloads the raw file — your editor (Lightroom, Capture One, darktable) handles the rest.
 
-Within each album (see `--album-depth`), files sharing a basename are deduplicated by priority: JPG/PNG/WebP/HEIC/GIF > video > RAW. So a Lightroom workflow that keeps `IMG_5144.JPG` next to `dng/Vatikan/IMG_5144.DNG` shows the JPG and quietly drops the DNG. Apple Live Photos (`IMG_X.JPG` + `IMG_X.MOV` pair) keep just the still. Equal-priority duplicates (two JPGs in different sub-folders with the same basename — common after camera counter wrap-around) are all kept.
+Files sharing a basename within an album (see `--album-depth`) are shown once **when they were taken at the same moment** — an Apple Live Photo (`IMG_X.JPG` + `IMG_X.MOV`), a HEIC next to an edited JPG, the same photo filed into two folders, or a Lightroom workflow that keeps `IMG_5144.JPG` next to `dng/Vatikan/IMG_5144.DNG`. The best format wins: JPG/PNG/WebP > HEIC > GIF > video > RAW. Files with the same name taken at another time are different photos (phones number files in a loop) and are all shown, and so are files of equal priority. A RAW without a developed copy is shown from its embedded preview.
 
 ## Limitations
 

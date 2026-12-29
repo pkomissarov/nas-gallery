@@ -136,33 +136,62 @@ async function walk(root, albumDepth) {
     }
   }
   await visit(root);
+  return mergeInFolder(all);
+}
 
-  // Cross-format dedup: within each (album, basename) group, drop entries above
-  // the min priority. Equal-priority entries are all kept (e.g., same-basename
-  // JPGs in different sub-folders are distinct photos from camera counter wrap).
-  // Album scope is controlled by albumDepth (0 = whole input is one album).
-  const minPriority = new Map();
-  for (const f of all) {
-    const base = path.parse(f.rel).name.toLowerCase();
-    const key = `${albumKey(f.rel, albumDepth)}\0${base}`;
-    const p = f.info.priority;
-    if (!minPriority.has(key) || minPriority.get(key) > p) {
-      minPriority.set(key, p);
+// In one folder a shared basename is always one shot (Live Photo JPG+MOV, JPG next to its RAW):
+// keep the best format before any work is done. Across folders the capture time decides (dedupe).
+function mergeInFolder(all) {
+  const key = (f) => `${path.dirname(f.rel)}\0${path.parse(f.rel).name.toLowerCase()}`;
+  const best = new Map();
+  for (const f of all) if (!best.has(key(f)) || best.get(key(f)) > f.info.priority) best.set(key(f), f.info.priority);
+  return all.filter((f) => f.info.priority === best.get(key(f)));
+}
+
+// Across folders of an album, photos and videos sharing a basename are one shot only when taken at
+// the same moment (one photo filed in two folders, a Live Photo whose still sits elsewhere): phones
+// number files in a loop, so the same name at another time is another photo. A whole quarter-hour
+// difference also counts — EXIF photo times carry no zone while video times are UTC. A RAW is hidden
+// by any developed file of its name in the album, whatever the time: Lightroom keeps IMG_1.JPG in the
+// album root and dng/<event>/IMG_1.DNG below it, and exports often drop the capture time.
+// Equal-priority files are all kept.
+const SAME_SHOT_SEC = 3;
+
+function sameMoment(a, b) {
+  const d = Math.abs(Date.parse(a) - Date.parse(b)) / 1000;
+  if (!(d <= 14 * 3600 + SAME_SHOT_SEC)) return false;
+  const r = d % 900;
+  return r <= SAME_SHOT_SEC || 900 - r <= SAME_SHOT_SEC;
+}
+
+function dedupe(items, albumDepth) {
+  const nameKey = (it) => `${albumKey(it.path, albumDepth)}\0${path.parse(it.path).name.toLowerCase()}`;
+  const isRaw = (it) => getMediaInfo(it.path).kind === 'raw';
+  const developed = new Set(items.filter((it) => !isRaw(it)).map(nameKey));
+  const groups = new Map();
+  for (const it of items) {
+    if (isRaw(it) && developed.has(nameKey(it))) continue;
+    const k = nameKey(it);
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(it);
+  }
+  const priority = (it) => getMediaInfo(it.path).priority;
+  const shown = [];
+  for (const g of groups.values()) {
+    if (g.length === 1) { shown.push(g[0]); continue; }
+    const parent = g.map((_, i) => i);
+    const find = (i) => (parent[i] === i ? i : (parent[i] = find(parent[i])));
+    for (let i = 0; i < g.length; i++) {
+      for (let j = i + 1; j < g.length; j++) if (sameMoment(g[i].date, g[j].date)) parent[find(i)] = find(j);
+    }
+    const shots = new Map();
+    g.forEach((it, i) => { const r = find(i); if (!shots.has(r)) shots.set(r, []); shots.get(r).push(it); });
+    for (const shot of shots.values()) {
+      const best = Math.min(...shot.map(priority));
+      shown.push(...shot.filter((it) => priority(it) === best));
     }
   }
-
-  const kept = [];
-  let droppedDupes = 0;
-  for (const f of all) {
-    const base = path.parse(f.rel).name.toLowerCase();
-    const key = `${albumKey(f.rel, albumDepth)}\0${base}`;
-    if (f.info.priority === minPriority.get(key)) {
-      kept.push(f);
-    } else {
-      droppedDupes++;
-    }
-  }
-  return { files: kept, droppedDupes };
+  return { items: shown, dropped: items.length - shown.length };
 }
 
 // Actual format from the leading bytes: extensions lie in real libraries (HEIC or video saved
@@ -440,12 +469,16 @@ async function processRaw(file, stat, opts) {
   const id = stableId(file.rel);
   const previewBuf = await extractRawPreview(file.abs);
   if (!previewBuf) throw new Error('no embedded preview in RAW');
-  const [exif, dims] = await Promise.all([
+  // The embedded preview often carries no EXIF; the RAW itself has the capture time and camera.
+  const [rawExif, previewExif, dims] = await Promise.all([
+    readExif(file.abs),
     readExif(previewBuf),
     makeDerivativesFromBuffer(previewBuf, id, opts),
   ]);
+  const exif = Object.keys(rawExif).length ? rawExif : previewExif;
   return {
     id,
+    rawExif: true,
     path: file.rel,
     filename: path.basename(file.rel),
     album: path.dirname(file.rel) === '.' ? '' : path.dirname(file.rel),
@@ -545,9 +578,10 @@ async function loadState(opts) {
     const raw = await fs.readFile(statePath, 'utf8');
     const data = JSON.parse(raw);
     if (data.version === STATE_VERSION && data.config === fp) {
-      // Entries indexed before zero dates were rejected are reprocessed.
+      // Reprocessed once: entries dated before zero dates were rejected, RAWs dated from the preview.
       for (const [rel, e] of Object.entries(data.entries)) {
-        if (Date.parse(e.meta.date) < MIN_VALID_DATE) delete data.entries[rel];
+        const raw = getMediaInfo(rel)?.kind === 'raw' && !e.meta.rawExif;
+        if (raw || Date.parse(e.meta.date) < MIN_VALID_DATE) delete data.entries[rel];
       }
       return data;
     }
@@ -626,8 +660,8 @@ async function main() {
   }
 
   console.log(`Scanning ${opts.input} (sizes: ${opts.thumbSizes.join(', ')}, album-depth: ${opts.albumDepth})`);
-  const { files, droppedDupes } = await walk(opts.input, opts.albumDepth);
-  console.log(`Found ${files.length} media items` + (droppedDupes ? ` (${droppedDupes} dropped as dupes)` : ''));
+  const files = await walk(opts.input, opts.albumDepth);
+  console.log(`Found ${files.length} media files`);
   if (files.length === 0) return;
 
   const t0 = performance.now();
@@ -650,7 +684,8 @@ async function main() {
     }
   }, CONCURRENCY, logProgress);
 
-  const items = results.filter(Boolean).sort((a, b) => (b.date < a.date ? -1 : 1));
+  const { items: shown, dropped: merged } = dedupe(results.filter(Boolean), opts.albumDepth);
+  const items = shown.sort((a, b) => (b.date < a.date ? -1 : 1));
   const seen = new Set(files.map(f => f.rel));
   const orphans = await cleanupOrphans(seen, state, opts);
 
@@ -662,7 +697,7 @@ async function main() {
 
   const elapsed = ((performance.now() - t0) / 1000).toFixed(1);
   console.log(
-    `Done in ${elapsed}s: ${newCount} new, ${cachedCount} cached, ` +
+    `Done in ${elapsed}s: ${items.length} shown, ${merged} merged as other formats of a shown shot; ${newCount} new, ${cachedCount} cached, ` +
     `${failCount} failed, ${skipCount} skipped (empty or not media), ${videoCount} videos, ${orphans} orphans cleaned` +
     (problems.length ? `\nProblem files listed in ${path.join(opts.output, '.cache', 'problems.tsv')}` : '')
   );
@@ -675,4 +710,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { isUnchanged, dateFromExif, dateFromVideo };
+module.exports = { isUnchanged, dateFromExif, dateFromVideo, dedupe, mergeInFolder, getMediaInfo };
